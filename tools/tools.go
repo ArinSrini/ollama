@@ -279,6 +279,11 @@ func findArguments(tool *api.Tool, buffer []byte) (map[string]any, int) {
 					continue
 				}
 
+				// When the tool is named ahead of the object, as in
+				// [TOOL_CALLS]get_user[ARGS]{"name": "Bob"}, the object holds the
+				// arguments, so a "name" in it is not the name of the tool
+				named := tool.Function.Name != "" && bytes.Contains(buffer[:start], []byte(tool.Function.Name))
+
 				var findObject func(obj map[string]any) (map[string]any, bool)
 				findObject = func(obj map[string]any) (map[string]any, bool) {
 					findMap := func(name string, obj map[string]any) (map[string]any, bool) {
@@ -293,14 +298,16 @@ func findArguments(tool *api.Tool, buffer []byte) (map[string]any, int) {
 						}
 						return nil, false
 					}
-					if _, hasName := obj["name"]; hasName {
+					if name, hasName := obj["name"]; hasName && (!named || name == tool.Function.Name) {
 						if args, ok := findMap("arguments", obj); ok {
 							return args, true
 						}
 						if args, ok := findMap("parameters", obj); ok {
 							return args, true
 						}
-						return nil, true
+						if !named {
+							return nil, true
+						}
 					}
 					if args, ok := findMap(tool.Function.Name, obj); ok {
 						return args, true

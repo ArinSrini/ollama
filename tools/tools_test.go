@@ -53,6 +53,11 @@ func TestParser(t *testing.T) {
 		t.Fatalf("Failed to parse template: %v", err)
 	}
 
+	mistralArgs, err := template.New("mistral args").Parse(`{{range .Messages}}{{if .ToolCalls}}{{range .ToolCalls}}[TOOL_CALLS]{{.Function.Name}}[ARGS]{{.Function.Arguments}}{{end}}{{end}}{{end}}`)
+	if err != nil {
+		t.Fatalf("Failed to parse template: %v", err)
+	}
+
 	list, err := template.New("list").Parse(`{{if .ToolCalls}}[{{range .ToolCalls}}{"name": "{{.Function.Name}}", "arguments": {{.Function.Arguments}}}{{end}}]{{end}}`)
 	if err != nil {
 		t.Fatalf("Failed to parse template: %v", err)
@@ -142,6 +147,23 @@ func TestParser(t *testing.T) {
 						"b": {
 							Type:        api.PropertyType{"string"},
 							Description: "The second number to add",
+						},
+					}),
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: api.ToolFunction{
+				Name:        "create_user",
+				Description: "Create a user",
+				Parameters: api.ToolFunctionParameters{
+					Type:     "object",
+					Required: []string{"name"},
+					Properties: testPropsMap(map[string]api.ToolProperty{
+						"name": {
+							Type:        api.PropertyType{"string"},
+							Description: "The name of the user",
 						},
 					}),
 				},
@@ -756,6 +778,62 @@ func TestParser(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:   "tool name before args with a name argument",
+			inputs: []string{`[TOOL_CALLS]create_user{"name": "Bob"}`},
+			tmpl:   mistralArgs,
+			calls: []api.ToolCall{
+				{
+					Function: api.ToolCallFunction{
+						Index:     0,
+						Name:      "create_user",
+						Arguments: testArgs(map[string]any{"name": "Bob"}),
+					},
+				},
+			},
+		},
+		{
+			name:   "braces before tool name and args with a name argument",
+			inputs: []string{`[TOOL_CALLS]create_user{"name": "Bob"} then {id} [TOOL_CALLS]create_user{"name": "Alice"}`},
+			tmpl:   mistralArgs,
+			calls: []api.ToolCall{
+				{
+					Function: api.ToolCallFunction{
+						Index:     0,
+						Name:      "create_user",
+						Arguments: testArgs(map[string]any{"name": "Bob"}),
+					},
+				},
+				{
+					Function: api.ToolCallFunction{
+						Index:     1,
+						Name:      "create_user",
+						Arguments: testArgs(map[string]any{"name": "Alice"}),
+					},
+				},
+			},
+		},
+		{
+			name:   "tool name before args with a name argument streamed",
+			inputs: strings.Split(`[TOOL_CALLS]create_user[ARGS]{"name": "Bob"}[TOOL_CALLS]create_user[ARGS]{"name": "Alice"}`, ""),
+			tmpl:   mistralArgs,
+			calls: []api.ToolCall{
+				{
+					Function: api.ToolCallFunction{
+						Index:     0,
+						Name:      "create_user",
+						Arguments: testArgs(map[string]any{"name": "Bob"}),
+					},
+				},
+				{
+					Function: api.ToolCallFunction{
+						Index:     1,
+						Name:      "create_user",
+						Arguments: testArgs(map[string]any{"name": "Alice"}),
+					},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1349,6 +1427,45 @@ func TestFindArguments(t *testing.T) {
 				"format":   "fahrenheit",
 				"location": "San Francisco, CA",
 			},
+		},
+		{
+			name:   "tool name before nested name",
+			tool:   "create_user",
+			buffer: []byte(`[TOOL_CALLS]create_user[ARGS]{"users": [{"name": "Bob"}]}`),
+			want: map[string]any{
+				"users": []any{map[string]any{"name": "Bob"}},
+			},
+		},
+		{
+			name:   "tool name before name and arguments",
+			tool:   "call_tool",
+			buffer: []byte(`[TOOL_CALLS]call_tool[ARGS]{"name": "deploy", "arguments": {"env": "prod"}}`),
+			want: map[string]any{
+				"name":      "deploy",
+				"arguments": map[string]any{"env": "prod"},
+			},
+		},
+		{
+			name:   "tool name before name with the same value",
+			tool:   "describe",
+			buffer: []byte(`[TOOL_CALLS]describe[ARGS]{"name": "describe"}`),
+			want: map[string]any{
+				"name": "describe",
+			},
+		},
+		{
+			name:   "tool name before whole tool call",
+			tool:   "create_user",
+			buffer: []byte(`<tool_call>create_user {"name": "create_user", "arguments": {"name": "Bob"}}</tool_call>`),
+			want: map[string]any{
+				"name": "Bob",
+			},
+		},
+		{
+			name:   "name without arguments",
+			tool:   "create_user",
+			buffer: []byte(`<tool_call>{"name": "create_user"}</tool_call>`),
+			want:   nil,
 		},
 	}
 
